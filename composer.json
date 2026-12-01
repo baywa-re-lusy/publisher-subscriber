@@ -5,12 +5,13 @@
     "license": "proprietary",
     "homepage": "https://github.com/baywa-re-lusy/publisher-subscriber",
     "require": {
-        "php": ">= 8.1",
-        "pubnub/pubnub": "^6.1"
+        "php": ">= 8.2",
+        "pubnub/pubnub": "^10.0",
+        "basis-company/nats": "^1.2"
     },
     "require-dev": {
-        "squizlabs/php_codesniffer": "^3.5",
-        "phpstan/phpstan": "^1.9"
+        "squizlabs/php_codesniffer": "^4.0",
+        "phpstan/phpstan": "^2.3"
     },
     "autoload": {
         "psr-4": {

@@ -27,7 +27,7 @@ interface PublisherSubscriberServiceInterface
 {
     /**
      * @param string $channel
-     * @param array $message
+     * @param array<string, mixed> $message
      * @throws PublisherSubscriberException
      */
     public function publish(string $channel, array $message): void;

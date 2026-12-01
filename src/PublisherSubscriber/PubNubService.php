@@ -133,7 +133,7 @@ class PubNubService implements PublisherSubscriberServiceInterface
     /**
      * Add one or more channels to a channelgroup (max 200 channels per call)
      *
-     * @param string|array $channels
+     * @param string|string[] $channels
      * @param string $channelGroup
      * @return void
      * @throws PubNubException
@@ -153,7 +153,7 @@ class PubNubService implements PublisherSubscriberServiceInterface
      * List all channels in the channelgroup
      *
      * @param string $channelGroup
-     * @return array
+     * @return string[]
      * @throws PublisherSubscriberException
      */
     public function listChannelsInGroup(string $channelGroup): array
@@ -170,7 +170,7 @@ class PubNubService implements PublisherSubscriberServiceInterface
     /**
      * Remove one or more channels from a channelgroup
      *
-     * @param string|array $channels
+     * @param string|string[] $channels
      * @param string $channelGroup
      * @return void
      * @throws PublisherSubscriberException
