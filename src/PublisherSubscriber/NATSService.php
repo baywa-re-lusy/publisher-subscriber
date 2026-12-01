@@ -19,12 +19,16 @@ use Basis\Nats\Configuration;
 /**
  * NATSService
  *
- * Core NATS pub/sub (no JetStream): fire-and-forget realtime messages,
- * as a replacement for PubNub.
+ * Core NATS publishing (no JetStream, no persistence): messages are delivered
+ * to currently connected subscribers only. Replacement for PubNub.
  *
- * Channels map 1:1 to NATS subjects. Use "." for hierarchy
- * (e.g. "tour.123.updated"); subscribers can use wildcards
- * ("tour.*.updated", "tour.>") instead of PubNub channel groups.
+ * Fail-fast behaviour:
+ * - Connect/read timeout of 1 second.
+ * - One immediate retry only if a reused connection failed quickly
+ *   (typical "stale connection" in long-running processes).
+ * - After a failure, publishing is skipped for COOLDOWN_SECONDS (circuit breaker),
+ *   so a NATS outage costs at most ~1 s per process instead of ~1 s per publish.
+ * - Failures are logged and never propagate to the caller.
  *
  * @package     BayWaReLusy
  * @subpackage  PublisherSubscriber
@@ -35,13 +39,15 @@ use Basis\Nats\Configuration;
  */
 class NATSService implements PublisherInterface
 {
-    protected ?Client $client = null;
-
-    protected const MAX_RETRIES = 3;
-    protected const MAX_WAIT_INTERVAL = 6400;
+    protected const TIMEOUT_SECONDS = 1;
+    protected const COOLDOWN_SECONDS = 30;
+    protected const FAST_FAILURE_SECONDS = 0.1;
 
     /** Concrete subject: tokens separated by ".", no whitespace or wildcards */
     protected const SUBJECT_PATTERN = '/^[^\s.*>]+(\.[^\s.*>]+)*$/';
+
+    protected ?Client $client = null;
+    protected float $unavailableUntil = 0.0;
 
     /**
      * @param string $url      e.g. "nats://nats.nats-staging.svc.cluster.local:4222" (NATS_URL)
@@ -53,6 +59,77 @@ class NATSService implements PublisherInterface
         protected string $user,
         protected string $password
     ) {
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * @throws PublisherSubscriberException On invalid channel names or non-encodable messages
+     *                                      (programming errors). Connection problems are only logged.
+     */
+    public function publish(string $channel, array $message): void
+    {
+        $subject = $this->toSubject($channel);
+
+        try {
+            $payload = json_encode($message, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new PublisherSubscriberException("Couldn't encode message as JSON.", 0, $e);
+        }
+
+        // Circuit open: NATS failed recently, don't wait for it again
+        if (microtime(true) < $this->unavailableUntil) {
+            return;
+        }
+
+        $reusedConnection = !is_null($this->client);
+        $start = microtime(true);
+
+        try {
+            $this->send($subject, $payload);
+            return;
+        } catch (\Throwable $e) {
+            $this->client = null;
+        }
+
+        // A reused connection that failed immediately was most likely stale: reconnect once
+        if ($reusedConnection && (microtime(true) - $start) < self::FAST_FAILURE_SECONDS) {
+            try {
+                $this->send($subject, $payload);
+                return;
+            } catch (\Throwable $e) {
+                $this->client = null;
+            }
+        }
+
+        $this->unavailableUntil = microtime(true) + self::COOLDOWN_SECONDS;
+
+        error_log(
+            sprintf(
+                "[%s] NATS publish to '%s' failed, skipping publishes for %d s: %s",
+                (new \DateTime())->format(\DateTimeInterface::RFC3339),
+                $subject,
+                self::COOLDOWN_SECONDS,
+                $e->getMessage()
+            )
+        );
+    }
+
+    /**
+     * @param string $subject
+     * @param string $payload
+     * @return void
+     * @throws \Throwable
+     */
+    protected function send(string $subject, string $payload): void
+    {
+        $client = $this->getClient();
+        $client->publish($subject, $payload);
+
+        // Round trip to the server: guarantees the message left the socket buffer
+        if (!$client->ping()) {
+            throw new PublisherSubscriberException('NATS server did not answer ping.');
+        }
     }
 
     /**
@@ -68,80 +145,17 @@ class NATSService implements PublisherInterface
                 throw new PublisherSubscriberException(sprintf("Invalid NATS URL '%s'.", $this->url));
             }
 
-            try {
-                $configuration = new Configuration(
-                    host: $parts['host'],
-                    port: $parts['port'] ?? 4222,
-                    user: $this->user,
-                    pass: $this->password,
-                    reconnect: false, // retries are handled in publish()
-                    timeout: 2,
-                );
-
-                $this->client = new Client($configuration);
-            } catch (\Throwable $e) {
-                throw new PublisherSubscriberException("Couldn't create NATS client.", 0, $e);
-            }
+            $this->client = new Client(new Configuration(
+                host: $parts['host'],
+                port: $parts['port'] ?? 4222,
+                user: $this->user,
+                pass: $this->password,
+                reconnect: false, // reconnects are handled in publish()
+                timeout: self::TIMEOUT_SECONDS,
+            ));
         }
 
         return $this->client;
-    }
-
-    /**
-     * {@inheritdoc}
-     *
-     * Like the PubNub implementation, a failed publish is logged and does not
-     * propagate to the caller (realtime updates must not break business logic).
-     */
-    public function publish(string $channel, array $message): void
-    {
-        $subject = $this->toSubject($channel);
-
-        try {
-            $payload = json_encode($message, JSON_THROW_ON_ERROR);
-        } catch (\JsonException $e) {
-            throw new PublisherSubscriberException("Couldn't encode message as JSON.", 0, $e);
-        }
-
-        for ($attempt = 0;; $attempt++) {
-            try {
-                $client = $this->getClient();
-                $client->publish($subject, $payload);
-
-                // Round trip to the server: guarantees the message left the socket buffer
-                if (!$client->ping()) {
-                    throw new PublisherSubscriberException('NATS server did not answer ping.');
-                }
-
-                return;
-            } catch (\Throwable $e) {
-                // Drop the broken connection, the next attempt reconnects
-                $this->client = null;
-
-                if ($attempt >= self::MAX_RETRIES) {
-                    error_log(
-                        sprintf(
-                            "[%s] Failed to publish message via NATS on '%s': %s",
-                            (new \DateTime())->format('c'),
-                            $subject,
-                            $e->getMessage()
-                        )
-                    );
-
-                    return;
-                }
-
-                $waitTime = min(self::getWaitTimeExp($attempt), self::MAX_WAIT_INTERVAL);
-                error_log(
-                    sprintf(
-                        "[%s] Backing off NATS for %s ms.",
-                        (new \DateTime())->format('c'),
-                        $waitTime
-                    )
-                );
-                usleep($waitTime * 1000);
-            }
-        }
     }
 
     /**
@@ -156,17 +170,5 @@ class NATSService implements PublisherInterface
         }
 
         return $channel;
-    }
-
-    /**
-     * Returns the next wait interval, in milliseconds, using an exponential
-     * backoff algorithm.
-     *
-     * @param int $retryCount
-     * @return int
-     */
-    protected static function getWaitTimeExp(int $retryCount): int
-    {
-        return (int)(pow(2, $retryCount) * 100);
     }
 }
