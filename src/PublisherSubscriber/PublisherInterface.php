@@ -23,7 +23,7 @@ namespace BayWaReLusy\PublisherSubscriber;
  * @license     Unauthorized copying of this source code, via any medium is strictly
  *              prohibited, proprietary and confidential.
  */
-interface PublisherSubscriberServiceInterface
+interface PublisherInterface
 {
     /**
      * @param string $channel
@@ -31,10 +31,4 @@ interface PublisherSubscriberServiceInterface
      * @throws PublisherSubscriberException
      */
     public function publish(string $channel, array $message): void;
-
-    /**
-     * @param string[] $channels
-     * @throws PublisherSubscriberException
-     */
-    public function subscribe(array $channels): void;
 }

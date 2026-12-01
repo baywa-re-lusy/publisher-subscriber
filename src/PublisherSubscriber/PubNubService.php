@@ -14,7 +14,6 @@
 namespace BayWaReLusy\PublisherSubscriber;
 
 use PubNub\Exceptions\PubNubException;
-use PubNub\Models\Consumer\ChannelGroup\PNChannelGroupsListChannelsResult;
 use PubNub\PNConfiguration;
 use PubNub\PubNub;
 
@@ -28,7 +27,7 @@ use PubNub\PubNub;
  * @license     Unauthorized copying of this source code, via any medium is strictly
  *              prohibited, proprietary and confidential.
  */
-class PubNubService implements PublisherSubscriberServiceInterface
+class PubNubService implements PublisherInterface
 {
     /** @var PubNub|null */
     protected ?PubNub $pubNubClient = null;
@@ -100,17 +99,6 @@ class PubNubService implements PublisherSubscriberServiceInterface
                 )
             );
         }
-    }
-
-    /**
-     * {@inheritdoc}
-     */
-    public function subscribe(array $channels): void
-    {
-        $this
-            ->getPubNubClient()
-            ->subscribe()
-            ->channels($channels);
     }
 
     /**
